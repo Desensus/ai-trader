@@ -1,0 +1,78 @@
+{
+  "_comment": "AI Trader Research Engine - Main Configuration",
+
+  "models": {
+    "fast_model": "llama3:latest",
+    "deep_model": "llama3:latest",
+    "_note": "Set deep_model to a larger model (e.g. deepseek-r1:14b) when available"
+  },
+
+  "ollama": {
+    "base_url": "http://localhost:11434",
+    "timeout_seconds": 180,
+    "max_retries": 3,
+    "retry_delay_seconds": 5,
+    "fast_temperature": 0.3,
+    "deep_temperature": 0.1
+  },
+
+  "pipeline": {
+    "fast_stage_top_n": 15,
+    "deep_stage_top_n": 5,
+    "min_score_threshold": 35,
+    "data_period": "3mo",
+    "data_interval": "1d",
+    "cache_ttl_hours": 4,
+    "enable_crypto": true,
+    "enable_stocks": true,
+    "enable_etfs": true
+  },
+
+  "paths": {
+    "data_cache": "data/cache",
+    "feedback": "data/feedback",
+    "reports": "reports/generated",
+    "instructions": "outputs/instructions",
+    "logs": "logs",
+    "learning_db": "data/feedback/outcomes.db"
+  },
+
+  "scoring": {
+    "weights": {
+      "trend": 0.20,
+      "momentum": 0.20,
+      "volatility": 0.15,
+      "signal_strength": 0.25,
+      "strategy_alignment": 0.20
+    },
+    "history_weight_bonus": 0.10,
+    "min_data_bars": 30
+  },
+
+  "indicators": {
+    "rsi_period": 14,
+    "rsi_overbought": 70,
+    "rsi_oversold": 30,
+    "macd_fast": 12,
+    "macd_slow": 26,
+    "macd_signal": 9,
+    "ema_short": 9,
+    "ema_medium": 21,
+    "ema_long": 50,
+    "sma_short": 20,
+    "sma_long": 200,
+    "atr_period": 14,
+    "bb_period": 20,
+    "bb_std": 2,
+    "volume_ma_period": 20,
+    "momentum_period": 10
+  },
+
+  "output": {
+    "report_format": "markdown",
+    "json_instruction_format": "v1",
+    "max_report_assets": 10,
+    "include_rejected_assets": true,
+    "timezone": "UTC"
+  }
+}

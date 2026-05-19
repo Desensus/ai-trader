@@ -1,0 +1,67 @@
+{
+  "_comment": "Asset watchlists for the AI Trader Research Engine",
+
+  "stocks": {
+    "mega_cap_tech": [
+      "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "ORCL", "AMD"
+    ],
+    "financials": [
+      "JPM", "BAC", "GS", "MS", "V", "MA"
+    ],
+    "energy": [
+      "XOM", "CVX", "COP"
+    ],
+    "healthcare": [
+      "LLY", "UNH", "JNJ", "ABBV", "MRK"
+    ],
+    "consumer": [
+      "WMT", "COST", "HD", "AMZN", "PG"
+    ],
+    "semiconductors": [
+      "NVDA", "AMD", "INTC", "QCOM", "MU", "AMAT", "LRCX"
+    ],
+    "momentum_watch": [
+      "PLTR", "SNOW", "CRWD", "NET", "DDOG", "ZS", "APP", "HOOD"
+    ]
+  },
+
+  "etfs": {
+    "broad_market": [
+      "SPY", "QQQ", "IWM", "DIA", "VTI"
+    ],
+    "sector": [
+      "XLK", "XLF", "XLE", "XLV", "XLI", "XLB", "XLRE", "XLU", "XLC", "XLY", "XLP"
+    ],
+    "thematic": [
+      "ARKK", "SOXX", "SMH", "GLD", "SLV", "USO", "TLT"
+    ],
+    "volatility": [
+      "UVXY", "SQQQ", "SPXS"
+    ]
+  },
+
+  "crypto": {
+    "large_cap": [
+      "BTC-USD", "ETH-USD", "BNB-USD", "SOL-USD", "XRP-USD"
+    ],
+    "mid_cap": [
+      "AVAX-USD", "DOGE-USD", "ADA-USD", "LINK-USD", "DOT-USD"
+    ],
+    "defi_watch": [
+      "UNI-USD", "AAVE-USD", "MKR-USD"
+    ]
+  },
+
+  "custom": {
+    "_comment": "Add your own tickers here",
+    "personal_watchlist": []
+  },
+
+  "_active_lists": {
+    "_comment": "Control which lists are included in each pipeline run",
+    "stocks": ["mega_cap_tech", "semiconductors", "momentum_watch"],
+    "etfs": ["broad_market", "sector"],
+    "crypto": ["large_cap"],
+    "custom": []
+  }
+}

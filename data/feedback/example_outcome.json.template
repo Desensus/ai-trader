@@ -1,0 +1,25 @@
+{
+  "_comment": "Example trade outcome file from the Raspberry Pi trading bot.",
+  "_comment2": "Rename to example_outcome.json and drop in data/feedback/ to import.",
+  "_comment3": "Remove these _comment fields before using as a real record.",
+
+  "trade_id": "rpi_20260101_123456_AAPL",
+  "timestamp_entry": "2026-01-01T10:30:00Z",
+  "timestamp_exit":  "2026-01-03T15:45:00Z",
+
+  "asset":     "AAPL",
+  "strategy":  "EMA Crossover",
+  "direction": "LONG",
+
+  "entry_price": 195.50,
+  "exit_price":  201.25,
+  "pnl_pct":    2.94,
+  "fees_pct":   0.10,
+
+  "holding_bars": 2,
+  "exit_reason": "target_hit",
+
+  "recommendation_followed": true,
+  "notes": "Clean entry on EMA crossover confirmation. Target hit on day 2.",
+  "error_flags": null
+}

@@ -1,0 +1,65 @@
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# ── Virtual environment ───────────────────────────────────────────────────────
+venv/
+env/
+.venv/
+.env/
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+logs/
+*.log
+
+# ── Market data cache ─────────────────────────────────────────────────────────
+data/cache/
+
+# ── Generated reports and instruction files ───────────────────────────────────
+reports/generated/
+outputs/instructions/
+
+# ── SQLite feedback database ──────────────────────────────────────────────────
+data/feedback/*.db
+data/feedback/*.db-shm
+data/feedback/*.db-wal
+
+# ── Processed Pi feedback files ───────────────────────────────────────────────
+data/feedback/*.imported.json
+
+# ── Environment / secrets ─────────────────────────────────────────────────────
+.env
+.env.local
+*.secret
+secrets/
+
+# ── Claude Code local settings ───────────────────────────────────────────────
+.claude/
+
+# ── IDE and editor ────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Jupyter ───────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ── pytest / coverage ─────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
