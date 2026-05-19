@@ -6,6 +6,105 @@ Format: version number, date, summary of changes, rationale where non-obvious.
 
 ---
 
+## v0.2.0 — 2026-05-19
+
+**Market regime detection and confidence calibration operational.**
+
+### Market regime detection (`market/`)
+
+- New module `market/regime_detector.py` — `RegimeDetector.detect()` runs after
+  Step 5 (indicators) and before Step 7 (scoring) in the pipeline. Classifies
+  the current macro environment into one of five regimes:
+  `TRENDING_BULL`, `TRENDING_BEAR`, `RANGING`, `HIGH_VOLATILITY`, `LOW_VOLATILITY`.
+
+- Classification uses a weighted vote across cross-asset breadth metrics:
+  - Uptrend percentage (highest weight) — EMA stack + price position
+  - MACD bullish consensus across the universe
+  - Median RSI
+  - Volatility distribution (overrides directional classification if extreme)
+
+- `MarketRegime` dataclass holds: regime type, classification confidence (0-1),
+  all six breadth percentages, median RSI/volatility/trend-score, and a
+  `weight_overrides` dict that the scorer uses in place of the static config weights.
+
+- Regime-specific weight overrides: each regime shifts sub-score weights to favour
+  the strategies most likely to succeed in that environment:
+  - TRENDING_BULL: trend 25% / momentum 25% / volatility 10%
+  - RANGING: signal_strength 30% / strategy_alignment 25%
+  - HIGH_VOLATILITY: volatility quality 25% / momentum 15%
+  - LOW_VOLATILITY: signal_strength 30% / strategy_alignment 30%
+  - TRENDING_BEAR: keeps default weights; surfaces risk via LLM prompt context
+
+- Regime context (type, confidence, breadth stats, description) is injected into
+  both Stage 1 and Stage 2 LLM prompts so the models reason about it explicitly.
+
+- Regime dict embedded in every JSON instruction file (v2 schema) and in the
+  run summary JSON under `market_regime`.
+
+- Regime table and active weight overrides included in markdown research reports.
+
+### Confidence calibration (`learning/confidence_calibrator.py`)
+
+- New module `learning/confidence_calibrator.py` — `ConfidenceCalibrator` tracks
+  whether the LLM's stated confidence scores correlate with actual trade outcomes.
+
+- Algorithm: bins historical trades into five confidence buckets (0-20, 20-40,
+  40-60, 60-80, 80-100). Computes actual win rate per bucket. If mean absolute
+  calibration error exceeds 15%, applies a blended adjustment:
+  `calibrated = empirical_win_rate × weight + raw × (1 − weight)` where
+  `weight` scales from 0 → 1 over 0 → 20 samples in the bucket.
+
+- Recommends a revised APPROVE threshold: the lowest confidence bucket where
+  actual win rate exceeds 50%.
+
+- Requires ≥ 10 historical trades with `recommendation_confidence` recorded.
+  With fewer than 10, calibration is disabled and raw scores pass through.
+
+- `calibrated_confidence` and `calibration_applied` are now fields in
+  `DeepAnalysisResult` and in all JSON instruction files (v2 schema).
+
+### Updated schema: `TradeOutcome` model
+
+- Added `recommendation_confidence` (nullable float) to the `TradeOutcome`
+  SQLite model. A schema migration (`ALTER TABLE ADD COLUMN`) runs automatically
+  on startup if the column is absent — no manual migration needed.
+
+- The Pi feedback schema is updated: include `recommendation_confidence` (copy
+  from the instruction file) in outcome JSON files to feed the calibration loop.
+
+### Schema v2 instruction files
+
+- All JSON instruction files now carry `"schema_version": "v2"`.
+- New top-level fields: `calibrated_confidence`, `calibration_applied`, `market_regime`.
+- The `confidence_score` field is preserved unchanged; the Pi can use either the
+  raw or calibrated value depending on its own preference.
+
+### Pipeline changes
+
+- `OpportunityScorer` now accepts `regime_weight_overrides` — when provided,
+  replaces the static `config.json` weights for that run.
+- `FastAnalyzer.analyze()` accepts `regime_context` (string) and passes it to the
+  Stage 1 prompt builder.
+- `DeepAnalyzer.analyze_candidates()` accepts both `regime_context` and `calibrator`.
+- `ReportWriter.write_all()` accepts `market_regime` and `calibration_result`;
+  includes them in the markdown report and run summary JSON.
+- `config.json` has two new sections: `regime_detection` (thresholds) and
+  `confidence_calibration` (sample requirements and error threshold).
+
+### Validation
+
+- End-to-end dry-run tested: `--dry-run --tickers AAPL,NVDA,MSFT`. Zero errors.
+- Regime correctly classified as `TRENDING_BULL` (confidence=100%) with 3/3 assets
+  in uptrend, median RSI=58.5, median volatility=29%.
+- Weight overrides applied: trend=25%, momentum=25%, confirming scorer used
+  regime weights (not config defaults).
+- JSON instruction files contain `schema_version: "v2"` with `market_regime`
+  embedded and `calibrated_confidence` present.
+- Schema migration ran cleanly on existing `outcomes.db`.
+- Calibration correctly reported inactive (0 qualifying trades, need 10).
+
+---
+
 ## v0.1.0 — 2026-05-19
 
 **Initial build. Full end-to-end pipeline operational.**

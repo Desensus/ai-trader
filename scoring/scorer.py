@@ -85,18 +85,22 @@ class OpportunityScorer:
     def __init__(
         self,
         history_boosts: Optional[Dict[str, float]] = None,
+        regime_weight_overrides: Optional[Dict[str, float]] = None,
     ) -> None:
         """
         Args:
-            history_boosts: Optional dict mapping strategy_name → float bonus
-                            factor (e.g. 0.15 adds 15% to that strategy's score).
-                            Sourced from the learning module.
+            history_boosts:         Dict strategy_name → float bonus (e.g. 0.15).
+                                    Sourced from the learning module.
+            regime_weight_overrides: Dict sub-score name → weight from the regime
+                                    detector.  When provided, replaces the default
+                                    weights from config.json for this run.
         """
         cfg = get_config()
-        self._weights = cfg.scoring_weights
         self._history_bonus = cfg.history_weight_bonus
         self._min_bars = cfg.min_data_bars
         self._boosts = history_boosts or {}
+        # Regime overrides take precedence over config defaults when supplied
+        self._weights = regime_weight_overrides if regime_weight_overrides else cfg.scoring_weights
 
     def score_all(
         self,

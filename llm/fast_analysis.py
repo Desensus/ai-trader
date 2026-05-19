@@ -45,6 +45,7 @@ class FastAnalyzer:
         scores: List[AssetScore],
         indicators: Dict[str, IndicatorSet],
         performance_context: str = "",
+        regime_context: str = "",
     ) -> Tuple[List[str], str, dict]:
         """
         Run Stage 1 analysis.
@@ -76,7 +77,7 @@ class FastAnalyzer:
             for s in candidates
         ]
 
-        prompt = build_fast_analysis_prompt(summary_lines, performance_context)
+        prompt = build_fast_analysis_prompt(summary_lines, performance_context, regime_context)
 
         log.info(
             "Stage 1 fast analysis — model=%s  assets=%d",

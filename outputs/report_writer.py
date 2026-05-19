@@ -22,7 +22,9 @@ from typing import Dict, List, Optional
 from core.config_loader import get_config
 from core.logger import get_logger
 from indicators.technical import IndicatorSet
+from learning.confidence_calibrator import CalibrationResult
 from llm.deep_analysis import DeepAnalysisResult
+from market.regime_detector import MarketRegime
 from scoring.scorer import AssetScore
 from strategies.base import StrategySignal
 
@@ -58,6 +60,8 @@ class ReportWriter:
         strategy_results: Dict[str, List[StrategySignal]],
         market_observation: str = "",
         performance_summary: str = "",
+        market_regime: Optional[MarketRegime] = None,
+        calibration_result: Optional[CalibrationResult] = None,
     ) -> Dict[str, str]:
         """
         Write all output files for a pipeline run.
@@ -81,6 +85,7 @@ class ReportWriter:
         md_content = self._build_markdown(
             run_id, deep_results, all_scores, indicators,
             strategy_results, market_observation, performance_summary,
+            market_regime, calibration_result,
         )
         _write_file(md_path, md_content)
         paths["markdown_report"] = md_path
@@ -92,7 +97,10 @@ class ReportWriter:
             if result.verdict in ("APPROVE", "WATCH"):
                 fname = f"instruction_{run_id}_{result.ticker}.json"
                 fpath = os.path.join(self._instr_dir, fname)
-                _write_json(fpath, result.to_instruction_dict())
+                instr = result.to_instruction_dict()
+                if market_regime is not None:
+                    instr["market_regime"] = market_regime.to_dict()
+                _write_json(fpath, instr)
                 approved_paths.append(fpath)
                 log.info("Instruction file written: %s", fpath)
         paths["instruction_files"] = approved_paths
@@ -101,6 +109,7 @@ class ReportWriter:
         summary_path = os.path.join(self._report_dir, f"summary_{run_id}.json")
         summary_data = self._build_summary_json(
             run_id, deep_results, all_scores, market_observation, performance_summary,
+            market_regime, calibration_result,
         )
         _write_json(summary_path, summary_data)
         paths["run_summary"] = summary_path
@@ -119,6 +128,8 @@ class ReportWriter:
         strategy_results: Dict[str, List[StrategySignal]],
         market_observation: str,
         performance_summary: str,
+        market_regime: Optional[MarketRegime] = None,
+        calibration_result: Optional[CalibrationResult] = None,
     ) -> str:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         approved = [r for r in deep_results if r.verdict == "APPROVE"]
@@ -143,6 +154,42 @@ class ReportWriter:
 
         if market_observation:
             parts.append(f"\n**Market Observation (Stage 1):**  \n> {market_observation}")
+
+        # ── Market Regime ─────────────────────────────────────────────────────
+        if market_regime is not None:
+            regime = market_regime
+            parts.append("\n---\n## Market Regime")
+            parts.append(
+                f"**Regime:** `{regime.regime_type}`  "
+                f"**Confidence:** {regime.confidence:.0%}  "
+                f"**Assets analysed:** {regime.assets_analysed}"
+            )
+            parts.append(
+                f"\n| Metric | Value |\n|--------|-------|\n"
+                f"| Uptrend breadth | {regime.uptrend_pct:.0f}% |\n"
+                f"| Above SMA-200 | {regime.above_sma200_pct:.0f}% |\n"
+                f"| MACD bullish | {regime.macd_bull_pct:.0f}% |\n"
+                f"| High volatility | {regime.high_vol_pct:.0f}% |\n"
+                + (f"| Median RSI | {regime.median_rsi:.1f} |\n" if regime.median_rsi else "")
+                + (f"| Median volatility | {regime.median_volatility:.0f}% ann. |\n" if regime.median_volatility else "")
+                + (f"| Median trend score | {regime.median_trend_score:.0f}/100 |" if regime.median_trend_score else "")
+            )
+            parts.append(f"\n> {regime.description}")
+            if regime.weight_overrides:
+                w = regime.weight_overrides
+                parts.append(
+                    f"\n**Active weight overrides for `{regime.regime_type}`:**  "
+                    f"trend={w.get('trend',0):.0%} | "
+                    f"momentum={w.get('momentum',0):.0%} | "
+                    f"volatility={w.get('volatility',0):.0%} | "
+                    f"signal_strength={w.get('signal_strength',0):.0%} | "
+                    f"strategy_alignment={w.get('strategy_alignment',0):.0%}"
+                )
+
+        # ── Calibration ───────────────────────────────────────────────────────
+        if calibration_result is not None:
+            parts.append("\n---")
+            parts.append(calibration_result.report_section())
 
         # ── Performance Context ───────────────────────────────────────────────
         if performance_summary:
@@ -190,7 +237,11 @@ class ReportWriter:
         price_str = f"${r.current_price:.4f}" if r.current_price else "N/A"
         conf_str  = f"{r.confidence:.0f}/100"
 
-        lines.append(f"\n### {r.ticker}  |  {r.verdict}  |  {r.direction}  |  Confidence: {conf_str}")
+        cal_str = (
+            f"  |  Calibrated: {r.calibrated_confidence:.0f}"
+            if r.calibration_applied else ""
+        )
+        lines.append(f"\n### {r.ticker}  |  {r.verdict}  |  {r.direction}  |  Confidence: {conf_str}{cal_str}")
         lines.append(f"**Price:** {price_str}  |  **Strategy:** {r.primary_strategy}  |  **Score:** {r.adjusted_score:.1f}/100")
 
         if r.trade_thesis:
@@ -291,26 +342,39 @@ class ReportWriter:
         all_scores: List[AssetScore],
         market_observation: str,
         performance_summary: str,
+        market_regime: Optional[MarketRegime] = None,
+        calibration_result: Optional[CalibrationResult] = None,
     ) -> dict:
-        return {
+        summary: dict = {
             "run_id": run_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "assets_scanned": len(all_scores),
             "deep_analysis_count": len(deep_results),
             "market_observation": market_observation,
             "performance_context": performance_summary,
-            "results": [r.to_instruction_dict() for r in deep_results],
-            "full_rankings": [
-                {
-                    "ticker": s.ticker,
-                    "score": round(s.adjusted_score, 1),
-                    "direction": s.direction.value,
-                    "strategy": s.best_strategy,
-                    "valid_signal": s.has_valid_signal,
-                }
-                for s in all_scores
-            ],
         }
+        if market_regime is not None:
+            summary["market_regime"] = market_regime.to_dict()
+        if calibration_result is not None:
+            summary["confidence_calibration"] = {
+                "active": calibration_result.is_calibrated,
+                "total_samples": calibration_result.total_samples,
+                "mean_calibration_error": round(calibration_result.mean_calibration_error, 3),
+                "recommended_approve_threshold": calibration_result.recommended_approve_threshold,
+                "note": calibration_result.calibration_note,
+            }
+        summary["results"] = [r.to_instruction_dict() for r in deep_results]
+        summary["full_rankings"] = [
+            {
+                "ticker": s.ticker,
+                "score": round(s.adjusted_score, 1),
+                "direction": s.direction.value,
+                "strategy": s.best_strategy,
+                "valid_signal": s.has_valid_signal,
+            }
+            for s in all_scores
+        ]
+        return summary
 
 
 # ── File I/O helpers ───────────────────────────────────────────────────────────

@@ -68,6 +68,10 @@ class TradeOutcome(BaseModel):
     exit_reason      = CharField(null=True)     # target_hit|stop_hit|manual|timeout
     recommendation_followed = BooleanField(default=True)
 
+    # Confidence the research engine stated when it generated this recommendation.
+    # Populated from the Pi's outcome JSON (pi copies it from the instruction file).
+    recommendation_confidence = FloatField(null=True)
+
     # Optional fields from the Pi
     notes            = TextField(null=True)
     error_flags      = TextField(null=True)
@@ -97,9 +101,24 @@ class FeedbackStore:
         _db.init(db_path)
         _db.connect(reuse_if_open=True)
         _db.create_tables([TradeOutcome], safe=True)
+        self._migrate_schema()
 
         self._feedback_dir = cfg.path("feedback")
         log.info("FeedbackStore initialised — db=%s", db_path)
+
+    # ── Schema migration ───────────────────────────────────────────────────────
+
+    def _migrate_schema(self) -> None:
+        """Add any columns introduced after the initial schema without data loss."""
+        try:
+            cols = {row[1] for row in _db.execute_sql("PRAGMA table_info(trade_outcomes)")}
+            if "recommendation_confidence" not in cols:
+                _db.execute_sql(
+                    "ALTER TABLE trade_outcomes ADD COLUMN recommendation_confidence REAL"
+                )
+                log.info("Schema migrated: added recommendation_confidence column")
+        except Exception as exc:
+            log.warning("Schema migration check failed (non-fatal): %s", exc)
 
     # ── Import ─────────────────────────────────────────────────────────────────
 
@@ -179,6 +198,7 @@ class FeedbackStore:
                 holding_bars = record.get("holding_bars"),
                 exit_reason  = record.get("exit_reason"),
                 recommendation_followed = record.get("recommendation_followed", True),
+                recommendation_confidence = record.get("recommendation_confidence"),
                 notes        = record.get("notes"),
                 error_flags  = record.get("error_flags"),
             )

@@ -17,6 +17,7 @@ from strategies.base import StrategySignal
 def build_fast_analysis_prompt(
     asset_summaries: List[str],
     performance_context: str = "",
+    regime_context: str = "",
 ) -> str:
     """
     Build a Stage 1 (fast, broad) analysis prompt for the small model.
@@ -39,12 +40,17 @@ def build_fast_analysis_prompt(
         if performance_context
         else ""
     )
+    regime_block = (
+        f"\n## Current Market Regime\n{regime_context}\n"
+        if regime_context
+        else ""
+    )
 
     return f"""You are a quantitative market analyst performing rapid triage of trading opportunities.
 
 Your task is to review the following asset opportunity scores and indicators, then identify the TOP candidates for deeper analysis.
 
-{perf_block}
+{regime_block}{perf_block}
 ## Asset Opportunity Table
 (Format: TICKER | Score | Direction | Strategy | RSI | MACD | Trend | Volume | Momentum)
 
@@ -75,6 +81,7 @@ def build_deep_analysis_prompt(
     signals: List[StrategySignal],
     performance_context: str = "",
     similar_past_trades: str = "",
+    regime_context: str = "",
 ) -> str:
     """
     Build a Stage 2 (deep reasoning) prompt for a single top-ranked asset.
@@ -100,7 +107,12 @@ def build_deep_analysis_prompt(
     # Build strategy signals block
     strategy_block = _format_strategy_signals(signals)
 
-    # History blocks
+    # Context blocks
+    regime_block = (
+        f"\n## Current Market Regime\n{regime_context}\n"
+        if regime_context
+        else ""
+    )
     perf_block = (
         f"\n## Historical Strategy Performance\n{performance_context}\n"
         if performance_context
@@ -123,7 +135,7 @@ Adjusted Score: {score.adjusted_score:.1f}/100
 Direction: {score.direction.value}
 Best Strategy Match: {score.best_strategy}
 
-{perf_block}{past_trades_block}
+{regime_block}{perf_block}{past_trades_block}
 
 ## Technical Indicators
 {indicator_block}

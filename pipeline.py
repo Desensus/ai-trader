@@ -49,6 +49,8 @@ from llm.fast_analysis import FastAnalyzer
 from llm.deep_analysis import DeepAnalyzer, DeepAnalysisResult
 from learning.feedback_store import FeedbackStore
 from learning.performance_tracker import PerformanceTracker
+from learning.confidence_calibrator import ConfidenceCalibrator
+from market.regime_detector import RegimeDetector, MarketRegime
 from outputs.report_writer import ReportWriter
 
 # ── Logger is set up after we parse args (so we know the log level) ───────────
@@ -99,6 +101,13 @@ def run_pipeline(args: argparse.Namespace) -> dict:
     else:
         log.info("No historical trade data yet — boosts disabled")
 
+    calibrator = ConfidenceCalibrator(store=feedback_store)
+    calibration_result = calibrator.compute()
+    if calibration_result.is_calibrated:
+        log.info("Confidence calibration active: %s", calibration_result.calibration_note)
+    else:
+        log.info("Confidence calibration inactive: %s", calibration_result.calibration_note)
+
     # ── Step 3: Determine asset universe ─────────────────────────────────────
     log.info("\n[STEP 3/9] Building asset universe...")
     if args.tickers:
@@ -148,6 +157,22 @@ def run_pipeline(args: argparse.Namespace) -> dict:
 
     log.info("Indicators calculated for %d assets", len(indicators))
 
+    # ── Step 5b: Market regime detection ──────────────────────────────────────
+    log.info("\n[STEP 5b] Detecting market regime...")
+    regime_detector = RegimeDetector()
+    market_regime: MarketRegime = regime_detector.detect(indicators)
+    log.info(
+        "Regime: %s (confidence=%.0f%%) | uptrend=%.0f%% | weights: "
+        "trend=%.0f%% mom=%.0f%% vol=%.0f%% sig=%.0f%% strat=%.0f%%",
+        market_regime.regime_type, market_regime.confidence * 100,
+        market_regime.uptrend_pct,
+        market_regime.weight_overrides.get("trend", 0) * 100,
+        market_regime.weight_overrides.get("momentum", 0) * 100,
+        market_regime.weight_overrides.get("volatility", 0) * 100,
+        market_regime.weight_overrides.get("signal_strength", 0) * 100,
+        market_regime.weight_overrides.get("strategy_alignment", 0) * 100,
+    )
+
     # ── Step 6: Evaluate strategy signals ─────────────────────────────────────
     log.info("\n[STEP 6/9] Evaluating strategy signals...")
     strategy_results: Dict[str, List[StrategySignal]] = {}
@@ -167,7 +192,10 @@ def run_pipeline(args: argparse.Namespace) -> dict:
 
     # ── Step 7: Score and rank ────────────────────────────────────────────────
     log.info("\n[STEP 7/9] Scoring and ranking assets...")
-    scorer = OpportunityScorer(history_boosts=strategy_boosts)
+    scorer = OpportunityScorer(
+        history_boosts=strategy_boosts,
+        regime_weight_overrides=market_regime.weight_overrides,
+    )
     all_scores: List[AssetScore] = scorer.score_all(indicators, strategy_results)
     scores_by_ticker = {s.ticker: s for s in all_scores}
 
@@ -197,6 +225,7 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             scores=all_scores,
             indicators=indicators,
             performance_context=performance_context,
+            regime_context=market_regime.context_text(),
         )
 
     log.info("Stage 1 selected %d candidates: %s", len(top_candidates), top_candidates)
@@ -228,6 +257,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                 strategy_results=strategy_results,
                 performance_context=performance_context,
                 past_trade_summaries=past_summaries,
+                regime_context=market_regime.context_text(),
+                calibrator=calibrator,
             )
 
     # ── Step 9: Write outputs ─────────────────────────────────────────────────
@@ -241,6 +272,8 @@ def run_pipeline(args: argparse.Namespace) -> dict:
         strategy_results=strategy_results,
         market_observation=market_observation,
         performance_summary=performance_context,
+        market_regime=market_regime,
+        calibration_result=calibration_result,
     )
 
     # ── Final summary ─────────────────────────────────────────────────────────
@@ -309,9 +342,10 @@ def _make_dry_run_results(
         else:
             result.verdict = "REJECT"
 
-        result.direction        = score.direction.value
-        result.confidence       = score.adjusted_score
-        result.primary_strategy = score.best_strategy
+        result.direction             = score.direction.value
+        result.confidence            = score.adjusted_score
+        result.calibrated_confidence = score.adjusted_score
+        result.primary_strategy      = score.best_strategy
         result.trade_thesis     = f"[DRY RUN] Score-based verdict: {score.adjusted_score:.1f}/100"
         result.reasoning_chain  = (
             f"Dry run verdict based on composite score {score.adjusted_score:.1f}. "

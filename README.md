@@ -56,10 +56,15 @@ can act on without any human involvement.
 │                      AI Trader Research Engine                           │
 │                       (Ubuntu Server, local)                             │
 │                                                                          │
-│  ┌──────────────┐   ┌────────────────┐   ┌────────────────────────┐    │
-│  │ Market Data  │──▶│  Indicators +  │──▶│   Opportunity Scorer   │    │
-│  │  (yfinance)  │   │   Strategies   │   │  (weighted composite)  │    │
-│  └──────────────┘   └────────────────┘   └────────────┬───────────┘    │
+│  ┌──────────────┐   ┌────────────────┐   ┌──────────────────────────┐  │
+│  │ Market Data  │──▶│  Indicators +  │──▶│   Market Regime Detector │  │
+│  │  (yfinance)  │   │   Strategies   │   │  (cross-asset breadth)   │  │
+│  └──────────────┘   └────────────────┘   └────────────┬─────────────┘  │
+│                                                        │ weight overrides│
+│                                          ┌─────────────▼─────────────┐  │
+│                                          │   Opportunity Scorer      │  │
+│                                          │  (regime-adjusted weights) │  │
+│                                          └─────────────┬─────────────┘  │
 │                                                        │                 │
 │                                          ┌─────────────▼─────────────┐  │
 │                                          │  Stage 1: Fast LLM Triage │  │
@@ -68,15 +73,16 @@ can act on without any human involvement.
 │                                          │  top N candidates         │  │
 │                                          └─────────────┬─────────────┘  │
 │                                                        │                 │
-│                                          ┌─────────────▼─────────────┐  │
-│                                          │  Stage 2: Deep Reasoning  │  │
-│                                          │  DEEP_MODEL (13B+ class)  │  │
-│                                          │  Per-asset analysis,      │  │
+│  ┌────────────────────────┐             ┌─────────────▼─────────────┐  │
+│  │  Confidence Calibrator │────────────▶│  Stage 2: Deep Reasoning  │  │
+│  │  (outcome → win rate)  │  adjust     │  DEEP_MODEL (13B+ class)  │  │
+│  └────────────────────────┘  confidence │  Per-asset analysis,      │  │
 │                                          │  APPROVE / WATCH / REJECT │  │
 │                                          └─────────────┬─────────────┘  │
 │                                                        │                 │
 │                            ┌───────────────────────────▼─────────────┐  │
 │                            │  Markdown Reports + JSON Instructions   │  │
+│                            │  (schema v2: regime + calibration data) │  │
 │                            └───────────────────────────┬─────────────┘  │
 └────────────────────────────────────────────────────────┼────────────────┘
                                                          │
@@ -210,6 +216,7 @@ Step 1  →  Startup diagnostics
 Step 2  →  Load historical performance data
            Import any new Pi feedback JSON files → SQLite
            Compute per-strategy win rates, P&L, drawdowns, expectancy
+           Run confidence calibration (bins confidence vs actual win rate)
 
 Step 3  →  Build asset universe
            Read active_lists from watchlists.json → deduplicated ticker list
@@ -222,25 +229,35 @@ Step 5  →  Calculate technical indicators
            TechnicalAnalyzer → IndicatorSet per ticker
            Skip tickers with fewer than 30 bars
 
+Step 5b →  Market regime detection
+           RegimeDetector → cross-asset breadth metrics
+           Classify: TRENDING_BULL / TRENDING_BEAR / RANGING /
+                     HIGH_VOLATILITY / LOW_VOLATILITY
+           Produce weight_overrides dict for the scorer
+
 Step 6  →  Evaluate strategy signals
            ALL_STRATEGIES.evaluate(ind) → StrategySignal per strategy per ticker
 
 Step 7  →  Score and rank all assets
            OpportunityScorer → AssetScore per ticker (0–100 composite)
+           Uses regime-adjusted sub-score weights (not static config weights)
            Apply historical strategy boost (±30%)
            Sort by adjusted_score descending
 
 Step 8a →  Stage 1: Fast LLM triage
            Build compact summary lines for all candidates
+           Inject market regime context into prompt
            Single prompt → FAST_MODEL → top_candidates list
 
 Step 8b →  Stage 2: Deep LLM analysis
            One prompt per candidate → DEEP_MODEL → DeepAnalysisResult
+           Inject market regime context into each prompt
+           Apply confidence calibration to LLM-stated confidence
            APPROVE / WATCH / REJECT + full reasoning
 
 Step 9  →  Write outputs
-           Markdown report (reports/generated/)
-           JSON instruction files for APPROVE and WATCH (outputs/instructions/)
+           Markdown report (reports/generated/) with regime and calibration sections
+           JSON instruction files (v2 schema) with market_regime embedded
            JSON run summary (reports/generated/)
 ```
 
@@ -364,6 +381,83 @@ a 3-month window (configurable). Results stored in `IndicatorSet` dataclass.
 
 ---
 
+## Market Regime Detection
+
+Located in `market/regime_detector.py`. Runs after indicator calculation (Step 5b)
+and before scoring (Step 7). Classifies the current macro environment from
+cross-asset breadth metrics.
+
+### Regime Types
+
+| Regime | Trigger | Strategy Effect |
+|--------|---------|-----------------|
+| `TRENDING_BULL` | >55% assets in uptrend, MACD bullish consensus, median RSI >53 | Trend and momentum weights increased |
+| `TRENDING_BEAR` | <40% uptrend, MACD bearish, median RSI <47 | LLM prompted to be more selective; weights unchanged |
+| `RANGING` | Mixed breadth (40-55%), no directional consensus | Mean-reversion and confluence weights increased |
+| `HIGH_VOLATILITY` | Median volatility >40% or >25% of assets flagged high-vol | Volatility quality weight increased; momentum reduced |
+| `LOW_VOLATILITY` | Median volatility <12% with few high-vol flags | Signal strength and strategy alignment weights increased |
+
+### Breadth Metrics Computed
+
+| Metric | What it measures |
+|--------|-----------------|
+| `uptrend_pct` | % of assets with `uptrend=True` (EMA stack + price position) |
+| `above_sma200_pct` | % of assets above their 200-day SMA |
+| `macd_bull_pct` | % of assets with `macd_signal=True` |
+| `high_vol_pct` | % of assets flagged as `high_volatility` |
+| `median_rsi` | Median RSI across the universe |
+| `median_volatility` | Median 20-day annualised volatility |
+| `median_trend_score` | Median trend score (0-100) |
+
+### Regime Weight Overrides
+
+Each regime produces a complete set of scoring weight overrides that replace the
+default `config.json` weights for the current run:
+
+| Sub-score | Default | TRENDING_BULL | RANGING | HIGH_VOL | LOW_VOL |
+|-----------|---------|--------------|---------|----------|---------|
+| Trend | 20% | **25%** | **15%** | 20% | **15%** |
+| Momentum | 20% | **25%** | **15%** | **15%** | **15%** |
+| Volatility | 15% | **10%** | 15% | **25%** | **10%** |
+| Signal Strength | 25% | **20%** | **30%** | 25% | **30%** |
+| Strategy Alignment | 20% | 20% | **25%** | **15%** | **30%** |
+
+The regime type and breadth metrics are embedded in every JSON instruction file
+and in the LLM prompts for both Stage 1 and Stage 2.
+
+---
+
+## Confidence Calibration
+
+Located in `learning/confidence_calibrator.py`. Tracks whether the LLM's stated
+confidence scores correlate with actual trade outcomes.
+
+### How it works
+
+1. Buckets historical trades by the confidence stated at recommendation time
+   (`recommendation_confidence` field in `TradeOutcome`).
+2. Computes actual win rate per bucket (0-20, 20-40, 40-60, 60-80, 80-100).
+3. If mean absolute calibration error > 15%, applies empirical adjustment:
+   `calibrated = actual_win_rate × weight + raw × (1 − weight)` where
+   `weight = min(1.0, samples / 20)`.
+4. Reports a recommended APPROVE threshold — the lowest confidence bucket
+   where actual win rate exceeds 50%.
+
+### Activation threshold
+
+Requires at least 10 trade outcomes with `recommendation_confidence` recorded.
+Below this threshold, raw scores pass through unchanged and the system logs
+the sample shortfall.
+
+### Pi feedback integration
+
+When the Raspberry Pi reports a trade outcome, it should include the
+`recommendation_confidence` value it read from the instruction file. This
+completes the feedback loop for calibration. See
+`data/feedback/example_outcome.json.template` for the schema.
+
+---
+
 ## Learning and Memory System
 
 Located in `learning/`. Allows the system to improve recommendation quality
@@ -431,15 +525,21 @@ No code is self-modified. All adaptation is through data and prompt context.
 
 Produced for every `APPROVE` and `WATCH` verdict. Consumed by the Raspberry Pi.
 
+**Schema version v2** (introduced in v0.2.0): adds `calibrated_confidence`,
+`calibration_applied`, and `market_regime` fields.
+
 ```json
 {
-  "schema_version": "v1",
-  "timestamp":      "2026-05-19T20:39:01.597475+00:00",
+  "schema_version": "v2",
+  "timestamp":      "2026-05-19T22:10:12.184687+00:00",
   "asset":          "NVDA",
   "direction":      "LONG",
   "verdict":        "APPROVE",
 
-  "confidence_score":   85.0,
+  "confidence_score":      85.0,
+  "calibrated_confidence": 82.3,
+  "calibration_applied":   true,
+
   "strategy_selected":  "EMA Crossover",
   "trade_thesis":       "...",
   "reasoning_summary":  "...",
@@ -461,11 +561,28 @@ Produced for every `APPROVE` and `WATCH` verdict. Consumed by the Raspberry Pi.
     "volume_ratio":     0.89,
     "composite_score":  82.3,
     "adjusted_score":   82.3
+  },
+
+  "market_regime": {
+    "regime_type":        "TRENDING_BULL",
+    "confidence":         1.0,
+    "uptrend_pct":        100.0,
+    "above_sma200_pct":   75.0,
+    "macd_bull_pct":      83.3,
+    "high_vol_pct":       0.0,
+    "median_rsi":         58.5,
+    "median_volatility":  29.3,
+    "median_trend_score": 78.0,
+    "assets_analysed":    40,
+    "description":        "Strong bullish breadth..."
   }
 }
 ```
 
 Files are named: `instruction_YYYYMMDD_HHMMSS_TICKER.json`
+
+The Pi should forward `confidence_score` (or `calibrated_confidence`) back as
+`recommendation_confidence` in the trade outcome file to enable calibration.
 
 ---
 
@@ -803,18 +920,28 @@ logged as qualified; scores below it are still ranked and reported.
 │                                    DeepAnalysisResult dataclass. DeepAnalysisResult
 │                                    .to_instruction_dict() produces the Pi JSON schema.
 │
+├── market/
+│   ├── __init__.py
+│   └── regime_detector.py         ← RegimeDetector.detect(indicators) → MarketRegime.
+│                                    Computes cross-asset breadth metrics (uptrend %,
+│                                    MACD bullish %, median RSI/vol). Classifies into
+│                                    TRENDING_BULL/BEAR, RANGING, HIGH/LOW_VOLATILITY.
+│                                    Returns weight_overrides dict for the scorer.
+│
 ├── learning/
 │   ├── __init__.py
 │   ├── feedback_store.py          ← FeedbackStore. SQLite via peewee. TradeOutcome
-│   │                                model. import_feedback_files() scans data/feedback/,
-│   │                                imports new JSON outcome files, renames to
-│   │                                .imported.json. get_all_outcomes(), get_recent_outcomes(),
-│   │                                get_outcomes_for_asset().
-│   └── performance_tracker.py     ← PerformanceTracker. compute() builds PerformanceStats
-│                                    per strategy from last 90 days. get_strategy_boosts()
-│                                    → Dict[strategy_name, float] for OpportunityScorer.
-│                                    build_performance_context() → text for LLM prompts.
-│                                    get_asset_context(ticker) → per-asset history text.
+│   │                                model (now includes recommendation_confidence).
+│   │                                Schema migration runs on startup. import_feedback_files()
+│   │                                scans data/feedback/, imports new JSON outcome files.
+│   ├── performance_tracker.py     ← PerformanceTracker. compute() builds PerformanceStats
+│   │                                per strategy from last 90 days. get_strategy_boosts()
+│   │                                → Dict[strategy_name, float] for OpportunityScorer.
+│   │                                build_performance_context() → text for LLM prompts.
+│   └── confidence_calibrator.py   ← ConfidenceCalibrator. Bins historical trades by stated
+│                                    confidence vs actual win rate. calibrate(raw) → adjusted
+│                                    score. Requires ≥10 trades with recommendation_confidence
+│                                    recorded before any adjustment is applied.
 │
 ├── outputs/
 │   ├── __init__.py
@@ -851,11 +978,6 @@ logged as qualified; scores below it are still ranked and reported.
 
 The following are planned but not yet implemented:
 
-- **Market regime detection** — classify the current macro environment
-  (trending, ranging, high-volatility, low-volatility) and adjust strategy
-  weights accordingly per regime
-- **Confidence calibration** — track whether the model's stated confidence
-  scores correlate with actual trade outcomes; re-calibrate scoring thresholds
 - **Adaptive strategy weighting** — automatically increase composite score
   weight for strategies performing above baseline in the current regime
 - **Scheduled automated runs** — cron or systemd timer to run the pipeline

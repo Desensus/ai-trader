@@ -68,6 +68,23 @@
     "momentum_period": 10
   },
 
+  "regime_detection": {
+    "enabled": true,
+    "min_assets_for_classification": 3,
+    "high_vol_threshold_pct": 40,
+    "high_vol_median_threshold": 50,
+    "low_vol_median_threshold": 12,
+    "bull_uptrend_pct": 55,
+    "bear_uptrend_pct": 40
+  },
+
+  "confidence_calibration": {
+    "enabled": true,
+    "min_samples": 10,
+    "error_threshold": 0.15,
+    "lookback_days": 180
+  },
+
   "output": {
     "report_format": "markdown",
     "json_instruction_format": "v1",

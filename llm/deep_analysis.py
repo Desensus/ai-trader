@@ -22,6 +22,12 @@ from llm.prompt_builder import build_deep_analysis_prompt, build_summary_prompt
 from scoring.scorer import AssetScore
 from strategies.base import StrategySignal
 
+# Imported lazily to avoid circular imports; typed here for annotations
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from learning.confidence_calibrator import ConfidenceCalibrator
+    from market.regime_detector import MarketRegime
+
 log = get_logger(__name__)
 
 DEEP_SYSTEM_PROMPT = (
@@ -66,6 +72,10 @@ class DeepAnalysisResult:
     composite_score: float = 0.0
     adjusted_score: float = 0.0
 
+    # Confidence after empirical calibration (same as confidence if calibration inactive)
+    calibrated_confidence: float = 0.0
+    calibration_applied: bool = False
+
     # Error handling
     llm_parse_error: bool = False
     raw_response: str = ""
@@ -77,12 +87,14 @@ class DeepAnalysisResult:
         This is the canonical output format consumed by the trading bot.
         """
         return {
-            "schema_version": "v1",
+            "schema_version": "v2",
             "timestamp": self.timestamp,
             "asset": self.ticker,
             "direction": self.direction,
             "verdict": self.verdict,
             "confidence_score": round(self.confidence, 1),
+            "calibrated_confidence": round(self.calibrated_confidence, 1),
+            "calibration_applied": self.calibration_applied,
             "strategy_selected": self.primary_strategy,
             "trade_thesis": self.trade_thesis,
             "reasoning_summary": self.reasoning_chain,
@@ -125,6 +137,8 @@ class DeepAnalyzer:
         strategy_results: Dict[str, List[StrategySignal]],
         performance_context: str = "",
         past_trade_summaries: Optional[Dict[str, str]] = None,
+        regime_context: str = "",
+        calibrator: Optional["ConfidenceCalibrator"] = None,
     ) -> List[DeepAnalysisResult]:
         """
         Run Stage 2 analysis on all shortlisted candidates.
@@ -165,6 +179,7 @@ class DeepAnalyzer:
             result = self._analyze_one(
                 ticker, ind, score, signals,
                 model, performance_context, past_trades,
+                regime_context, calibrator,
             )
             results.append(result)
             log.info("  %s → verdict=%s  confidence=%.0f",
@@ -188,6 +203,8 @@ class DeepAnalyzer:
         model: str,
         performance_context: str,
         past_trades: str,
+        regime_context: str = "",
+        calibrator: Optional["ConfidenceCalibrator"] = None,
     ) -> DeepAnalysisResult:
         """Run deep analysis on a single asset."""
         result = DeepAnalysisResult(
@@ -204,7 +221,7 @@ class DeepAnalyzer:
 
         prompt = build_deep_analysis_prompt(
             ticker, ind, score, signals,
-            performance_context, past_trades,
+            performance_context, past_trades, regime_context,
         )
 
         try:
@@ -232,12 +249,21 @@ class DeepAnalyzer:
             result.primary_strategy = score.best_strategy
             result.direction = score.direction.value
             result.confidence = score.adjusted_score
+            result.calibrated_confidence = score.adjusted_score
             return result
 
         # Map parsed fields onto result
         result.verdict                 = parsed.get("verdict", "REJECT")
         result.direction               = parsed.get("direction", "FLAT")
         result.confidence              = float(parsed.get("confidence", 0))
+
+        # Apply confidence calibration if a calibrator was provided
+        if calibrator is not None:
+            raw_conf = result.confidence
+            result.calibrated_confidence = calibrator.calibrate(raw_conf)
+            result.calibration_applied = (result.calibrated_confidence != raw_conf)
+        else:
+            result.calibrated_confidence = result.confidence
         result.trade_thesis            = parsed.get("trade_thesis", "")
         result.primary_strategy        = parsed.get("primary_strategy", score.best_strategy)
         result.key_strengths           = parsed.get("key_strengths", [])
